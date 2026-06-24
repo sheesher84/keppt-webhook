@@ -33,5 +33,9 @@ When a user sends a receipt to their `@keppt.app` address, Postmark forwards the
 To function correctly, the following env vars must be set in Vercel:
 
 ```env
-SUPABASE_URL=https://keppt.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdqbGNlam1wemx5aG5yeWNscHBoIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc0ODQ4NTM3NywiZXhwIjoyMDY0MDYxMzc3fQ.QuWAOA1yXxUn18go3eujnWQe1H8-JG1b35Rz-qithfQ
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
+LLM_API_KEY=your-llm-api-key
+LLM_API_URL=https://api.openai.com/v1/chat/completions
+OCR_SPACE_API_KEY=your-ocr-space-api-key
+```

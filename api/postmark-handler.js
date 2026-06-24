@@ -5,6 +5,7 @@ import fs from 'fs';
 import axios from 'axios';
 import FormData from 'form-data';
 import heicConvert from 'heic-convert'; // HEIC support
+import sharp from 'sharp'; // JPEG compression
 import path from 'path';
 import os from 'os';
 
@@ -12,8 +13,11 @@ const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const LLM_API_KEY = process.env.LLM_API_KEY;
 const LLM_API_URL = process.env.LLM_API_URL || 'https://api.openai.com/v1/chat/completions';
+const OCR_SPACE_API_KEY = process.env.OCR_SPACE_API_KEY;
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+const supabase = SUPABASE_URL && SUPABASE_KEY
+  ? createClient(SUPABASE_URL, SUPABASE_KEY)
+  : null;
 
 export const config = {
   api: {
@@ -23,11 +27,16 @@ export const config = {
 
 async function ocrSpaceImage(filePath, fileName) {
   try {
+    if (!OCR_SPACE_API_KEY) {
+      console.error('OCR.space skipped: OCR_SPACE_API_KEY is not configured');
+      return '';
+    }
+
     const formData = new FormData();
     formData.append('file', fs.createReadStream(filePath), fileName);
     formData.append('language', 'eng');
     formData.append('isOverlayRequired', 'false');
-    formData.append('apikey', 'K81861121988957');
+    formData.append('apikey', OCR_SPACE_API_KEY);
     formData.append('OCREngine', '2');
     const response = await axios.post('https://api.ocr.space/parse/image', formData, {
       headers: { ...formData.getHeaders() },
@@ -40,6 +49,20 @@ async function ocrSpaceImage(filePath, fileName) {
     console.error('OCR.space error:', err?.response?.data || err);
     return '';
   }
+}
+
+async function compressJpegForOcr(filePath) {
+  const stat = fs.statSync(filePath);
+  if (stat.size <= 1000000) return;
+
+  const inputBuffer = fs.readFileSync(filePath);
+  const outputBuffer = await sharp(inputBuffer)
+    .rotate()
+    .resize({ width: 1920, withoutEnlargement: true })
+    .jpeg({ quality: 70 })
+    .toBuffer();
+  fs.writeFileSync(filePath, outputBuffer);
+  console.log('[JPEG] Compressed before OCR:', filePath, 'from', stat.size, 'to', outputBuffer.length, 'bytes');
 }
 
 function isLowValueBody(text) {
@@ -101,7 +124,8 @@ function normalizeCategory(category, vendor, haystack) {
       'fashion', 'mall', 'shoes', 'outlet', 'boutique', 'electronics'
     ]},
     { out: 'Groceries', terms: [
-      'grocery', 'groceries', 'market', 'whole foods', 'trader joe\'s', 'sprouts', 'food store', 'supermarket'
+      'grocery', 'groceries', 'market', 'whole foods', 'trader joe\'s', 'sprouts', 'food store', 'supermarket',
+      'walmart', 'costco', 'safeway', 'kroger'
     ]},
     { out: 'Health', terms: [
       'pharmacy', 'medicine', 'rx', 'doctor', 'dental', 'prescription', 'clinic', 'hospital', 'health'
@@ -227,6 +251,11 @@ export default async function handler(req, res) {
                 }
               }
 
+              const ocrExt = path.extname(ocrFileName || ocrFilePath).toLowerCase();
+              if (['.jpg', '.jpeg'].includes(ocrExt)) {
+                await compressJpegForOcr(ocrFilePath);
+              }
+
               // OCR as before, but use potentially converted file
               try {
                 console.log('[OCR] Preparing to send file:', ocrFilePath, 'as', ocrFileName);
@@ -298,6 +327,11 @@ async function runMainParser({
   emailSender, subject, bodyText, bodyHtml, messageId, receivedAtIso, res
 }) {
   try {
+    if (!supabase) {
+      console.error('Missing Supabase configuration');
+      return res.status(500).json({ error: 'Server not configured' });
+    }
+
     subject = typeof subject === 'string' ? subject : (Array.isArray(subject) ? subject.join(' ') : '');
     bodyText = typeof bodyText === 'string' ? bodyText : (Array.isArray(bodyText) ? bodyText.join(' ') : '');
     bodyHtml = typeof bodyHtml === 'string' ? bodyHtml : (Array.isArray(bodyHtml) ? bodyHtml.join(' ') : '');
@@ -319,6 +353,8 @@ async function runMainParser({
 If any field is missing, use null. Output only JSON.\n\nReceipt email:\n${emailText}`;
     let llmResponseJson = {};
     let fieldSources = {};
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
     try {
       const response = await fetch(LLM_API_URL, {
         method: 'POST',
@@ -331,7 +367,9 @@ If any field is missing, use null. Output only JSON.\n\nReceipt email:\n${emailT
           messages: [{ role: 'user', content: llmPrompt }],
           max_tokens: 512,
         }),
+        signal: controller.signal,
       });
+      clearTimeout(timeoutId);
       const result = await response.json();
       const content = result.choices?.[0]?.message?.content || '{}';
       llmResponseJson = JSON.parse(content.replace(/```json|```/gi, '').trim());
@@ -341,6 +379,7 @@ If any field is missing, use null. Output only JSON.\n\nReceipt email:\n${emailT
         }
       }
     } catch (err) {
+      clearTimeout(timeoutId);
       console.error('LLM API Error:', err);
     }
     // Vendor fix: prefer subject, sender, domain, then body fallback
@@ -507,3 +546,11 @@ If any field is missing, use null. Output only JSON.\n\nReceipt email:\n${emailT
     res.status(500).json({ error: 'Server error' });
   }
 }
+
+export {
+  extractCardDetailsFromHtml,
+  extractVendor,
+  guessCategory,
+  isLowValueBody,
+  normalizeCategory
+};
